@@ -1,8 +1,11 @@
 import pollutantDomain from "../shared/domain/pollutants-module.js";
 import networkDomain from "../shared/domain/networks-module.js";
 import coordinator from "./hex-map-coordinator.js";
+import { createHexLabels } from "./hex-map-labels.js";
+import { syncHexOutlines, trackHexHover } from "./hex-map-outlines.js";
 import networkController from "./hex-map-network-controller.js";
 import urlState from "./hex-map-url-state.js";
+import zoomPan from "./hex-map-zoom-pan.js";
 import summary from "./hex-map-summary.js";
 import scrollAffordances from "./hex-map-scroll-affordances.js";
 import truncation from "./hex-map-truncation.js";
@@ -10,8 +13,10 @@ import viewportFraming from "./hex-map-viewport-framing.js";
 import "./hex-map-station-chart-adapter-module.js";
 import search from "./hex-map-search.js";
 import {
-  collectCanonicalNetworkEntries,
+  buildSourceNetworkCoverage,
+  createNetworkReadingIndex,
   formatCanonicalNetworkLabel,
+  formatVisibleNetworkLabel,
   groupCanonicalRows,
   resolveCanonicalSiteKey,
   resolveCanonicalStationName,
@@ -347,6 +352,7 @@ function initHexMapCrController() {
       ];
       const mapSvg = byId("hex-map");
       const svg = d3.select("#cr-hex-map");
+      const labels = createHexLabels(svg.node());
       const mapResizeTarget = svg.node()?.parentElement || svg.node();
       if (mapResizeTarget && typeof ResizeObserver !== "undefined") {
         const mapResizeObserver = new ResizeObserver(() => {
@@ -563,6 +569,12 @@ function initHexMapCrController() {
       let boundaryPaths = [];
       let baseLatestRows = [];
       let baseLatestRowsAllWindow = [];
+      let latestAllWindowPollutant = null;
+      const getNetworkReadingIndex = createNetworkReadingIndex({
+        resolveValue: resolveLatestValue,
+        resolveTimestamp: resolveLatestTimestamp,
+        resolvePollutant: getPollutantKeyFromRow,
+      });
       let scopedLatestRows = [];
       let scopedLatestRowsAllWindow = [];
       let latestRows = [];
@@ -1038,6 +1050,7 @@ function initHexMapCrController() {
                 const targetFill = el.getAttribute("data-fill");
                 if (targetFill) el.style.fill = targetFill;
               });
+              labels.paint();
             });
           });
         } else {
@@ -1184,6 +1197,7 @@ function initHexMapCrController() {
         baseLatestRowsAllWindow = cachedAllRows?.latestRows || cached.latestRows || [];
         loadedLatestAllCacheKey = cachedAllRows ? latestAllCacheKey : null;
         latestPollutant = cached.latestPollutant || activePollutant;
+        latestAllWindowPollutant = cachedAllRows ? (cachedAllRows.latestPollutant || activePollutant) : latestPollutant;
         chartDataStatus = latestPollutant === activePollutant ? "ready" : "loading";
         const networkRowsForWindow = getNetworkRowsForWindow();
         const windowNetworkDefs = buildNetworkDefs(networkRowsForWindow);
@@ -1394,27 +1408,6 @@ function initHexMapCrController() {
         return resolveCanonicalStationName(row);
       }
 
-      function resolveConnectorCode(row) {
-        return row?.connector_code
-          || row?.connector?.connector_code
-          || row?.station?.connector_code
-          || row?.station?.connector?.connector_code
-          || null;
-      }
-
-      function resolveConnectorLabel(row) {
-        const label = row?.connector_label
-          || row?.connector?.label
-          || row?.station?.connector_label
-          || row?.station?.connector?.label
-          || null;
-        if (label) {
-          return label;
-        }
-        const code = resolveConnectorCode(row);
-        return code || "Unknown network";
-      }
-
       function resolvePrimaryNetworkEntry(row) {
         const code = resolveNetworkCode(row);
         const label = resolveNetworkLabel(row);
@@ -1428,20 +1421,20 @@ function initHexMapCrController() {
         };
       }
 
+      function getActiveNetworkReadings() {
+        return getNetworkReadingIndex(
+          activePollutant,
+          latestPollutant === activePollutant ? baseLatestRows : null,
+          latestAllWindowPollutant === activePollutant ? baseLatestRowsAllWindow : null,
+        );
+      }
+
       function resolvePrimaryNetworkLabel(row) {
-        const canonicalLabel = formatCanonicalNetworkLabel(row, networkController.getCatalog());
-        if (canonicalLabel || Array.isArray(row?.site_networks)) {
-          return canonicalLabel;
-        }
-        return resolveNetworkLabel(row);
-      }
-
-      function resolveSecondaryNetworkLabels(row) {
-        return [];
-      }
-
-      function collectNetworkEntries(row) {
-        return collectCanonicalNetworkEntries(row, networkController.getCatalog());
+        const rowPollutant = getPollutantKeyFromRow(row);
+        if (rowPollutant && rowPollutant !== activePollutant) return "";
+        return formatVisibleNetworkLabel(
+          row, networkController.getCatalog(), getActiveNetworkCodes(), getActiveNetworkReadings(),
+        );
       }
 
       function buildNetworkDefs(rows) {
@@ -1476,26 +1469,8 @@ function initHexMapCrController() {
       }
 
       function buildNetworkCoverageByCode(rows) {
-        const coverageByCode = new Map();
-        rows.forEach((row) => {
-          const areaCode = resolveAreaCode(row);
-          if (!areaCode) {
-            return;
-          }
-          const seenCodes = new Set();
-          collectNetworkEntries(row).forEach((entry) => {
-            const code = String(entry?.code || "").trim();
-            if (!code || seenCodes.has(code)) {
-              return;
-            }
-            seenCodes.add(code);
-            if (!coverageByCode.has(code)) {
-              coverageByCode.set(code, new Set());
-            }
-            coverageByCode.get(code).add(areaCode);
-          });
-        });
-        return coverageByCode;
+        if (latestPollutant !== activePollutant) return new Map();
+        return buildSourceNetworkCoverage(rows, resolveAreaCode, resolveLatestTimestamp);
       }
 
       function renderNetworkFiltersIfNeeded(defs, coverageByCode, coverageTotal, coverageAreaLabel) {
@@ -1902,11 +1877,11 @@ function initHexMapCrController() {
 
         summaryLowestValue.textContent = `${formatValue(lowest.value)} ${pollutantUnits}`;
         summaryLowestDatetime.textContent = formatSummaryTimestamp(resolveLatestTimestamp(lowest.row));
-        summaryLowestConnector.textContent = resolveConnectorLabel(lowest.row);
+        summaryLowestConnector.textContent = resolvePrimaryNetworkLabel(lowest.row) || "Unknown network";
         summaryLowestName.textContent = resolveStationName(lowest.row);
         summaryHighestValue.textContent = `${formatValue(highest.value)} ${pollutantUnits}`;
         summaryHighestDatetime.textContent = formatSummaryTimestamp(resolveLatestTimestamp(highest.row));
-        summaryHighestConnector.textContent = resolveConnectorLabel(highest.row);
+        summaryHighestConnector.textContent = resolvePrimaryNetworkLabel(highest.row) || "Unknown network";
         summaryHighestName.textContent = resolveStationName(highest.row);
 
         // ── Top summary boxes ──
@@ -2017,14 +1992,19 @@ function initHexMapCrController() {
         }
         if (!selectedAreaCode) {
           hexes.classed("is-selected", false).classed("is-dimmed", false);
+          syncHexOutlines(svg.node());
+          labels.paint();
           return;
         }
         hexes
           .classed("is-selected", (cell) => resolveCellAreaCode(cell) === selectedAreaCode)
           .classed("is-dimmed", (cell) => resolveCellAreaCode(cell) !== selectedAreaCode);
+        syncHexOutlines(svg.node());
+        labels.paint();
       }
 
       function setSelectedCell(cell, options = {}) {
+        if (!cell && selectedAreaCode) zoomPan.retainViewportShift(mapCanvasWrap);
         selectedCell = cell || null;
         selectedAreaCode = resolveCellAreaCode(cell);
         if (mapCanvasWrap) mapCanvasWrap.classList.toggle("hex-selected", !!cell);
@@ -2055,29 +2035,12 @@ function initHexMapCrController() {
         if (!mapCanvasWrap) {
           return;
         }
-        if (!selectedAreaCode) {
-          mapCanvasWrap.style.removeProperty("--selected-hex-shift-y");
-          return;
-        }
+        if (!selectedAreaCode) return;
         window.requestAnimationFrame(() => {
           if (!selectedAreaCode || !mapCanvasWrap) {
             return;
           }
-          mapCanvasWrap.style.setProperty("--selected-hex-shift-y", "0px");
-          const selectedHex = svg.node()?.querySelector(".hex.is-selected");
-          const viewport = mapCanvasWrap.querySelector(".map-svg-viewport");
-          if (!selectedHex || !viewport) {
-            return;
-          }
-          const hexRect = selectedHex.getBoundingClientRect();
-          const viewportRect = viewport.getBoundingClientRect();
-          const panelHeight = Number.parseFloat(getComputedStyle(mapCanvasWrap).getPropertyValue("--sensor-panel-height")) || 240;
-          const visibleHeight = Math.max(120, viewportRect.height - panelHeight);
-          const targetY = viewportRect.top + (visibleHeight / 2);
-          const hexY = hexRect.top + (hexRect.height / 2);
-          const maxShiftY = Math.max(panelHeight * 0.3, viewportRect.height * 0.35);
-          const shiftY = Math.max(-maxShiftY, Math.min(maxShiftY, targetY - hexY));
-          mapCanvasWrap.style.setProperty("--selected-hex-shift-y", `${shiftY.toFixed(1)}px`);
+          zoomPan.frameSelectedHexInCanvas(mapCanvasWrap, svg.node(), inlinePanel);
         });
       }
 
@@ -2712,6 +2675,27 @@ function initHexMapCrController() {
         return [];
       }
 
+      // Merged hexes leave near-coincident vertices that mitred joins draw as barbs.
+      function cleanOutlineRing(ring, minDistance = 0.01) {
+        const isNear = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]) < minDistance;
+        const first = ring[0];
+        const last = ring[ring.length - 1];
+        const isClosed = ring.length > 1 && first[0] === last[0] && first[1] === last[1];
+        const cleaned = [];
+        (isClosed ? ring.slice(0, -1) : ring).forEach((point) => {
+          if (!cleaned.length || !isNear(point, cleaned[cleaned.length - 1])) {
+            cleaned.push(point);
+          }
+        });
+        while (cleaned.length > 1 && isNear(cleaned[cleaned.length - 1], cleaned[0])) {
+          cleaned.pop();
+        }
+        if (isClosed && cleaned.length) {
+          cleaned.push([...cleaned[0]]);
+        }
+        return cleaned;
+      }
+
       function computePolygonBounds(cells) {
         let minX = Infinity;
         let minY = Infinity;
@@ -2987,7 +2971,7 @@ function initHexMapCrController() {
           if (activeRegion && regionName !== activeRegion) {
             return;
           }
-          const rings = extractOuterRings(feature?.geometry);
+          const rings = extractOuterRings(feature?.geometry).map((ring) => cleanOutlineRing(ring));
           if (!rings.length) {
             return;
           }
@@ -3298,6 +3282,10 @@ function initHexMapCrController() {
         }).join("");
       }
 
+      function getCellRings(cell) {
+        return cell.paths || (hexSide ? [hexPoints(cell.cx, cell.cy, hexSide)] : []);
+      }
+
       function applyMetricState() {
         metricInputs.forEach((input) => {
           input.checked = input.value === currentMetric;
@@ -3482,6 +3470,7 @@ function initHexMapCrController() {
           renderMap();
           updateDetailsPanel();
           window.hexChartMode?.syncFromMap?.("cr", { preserveChartMode: true, updateChart: false });
+          search?.refreshResults();
           return;
         }
         const networkCodes = getActiveNetworkCodes();
@@ -3510,6 +3499,7 @@ function initHexMapCrController() {
         renderMap();
         updateDetailsPanel();
         window.hexChartMode?.syncFromMap?.("cr", { preserveChartMode: true, updateChart: false });
+        search?.refreshResults();
       }
 
       function positionTooltip(event) {
@@ -3582,7 +3572,7 @@ function initHexMapCrController() {
         const noDataColor = getComputedStyle(document.documentElement).getPropertyValue("--no-data").trim() || "#efe6d8";
 
         const hexGroup = svg.append("g");
-        hexGroup.selectAll("path")
+        const hexes = hexGroup.selectAll("path")
           .data(hexCells)
           .join("path")
           .attr("class", (cell) => {
@@ -3591,10 +3581,7 @@ function initHexMapCrController() {
             const value = getMetricValue(row);
             return (colorScale && Number.isFinite(value)) ? "hex has-data" : "hex";
           })
-          .attr("d", (cell) => {
-            const rings = cell.paths || (hexSide ? [hexPoints(cell.cx, cell.cy, hexSide)] : []);
-            return buildPathFromRings(rings, projection);
-          })
+          .attr("d", (cell) => buildPathFromRings(getCellRings(cell), projection))
           .attr("fill", (cell) => {
             const areaCode = resolveCellAreaCode(cell);
             const row = areaCode ? pconLookup.get(areaCode) : null;
@@ -3611,7 +3598,8 @@ function initHexMapCrController() {
           })
           .on("click", (event, cell) => {
             event.stopPropagation();
-            setSelectedCell(cell);
+            const areaCode = resolveCellAreaCode(cell);
+            setSelectedCell(selectedAreaCode && areaCode === selectedAreaCode ? null : cell);
           })
           .on("mouseenter", (event, cell) => {
             if (isMobileTooltipSuppressed()) {
@@ -3664,6 +3652,7 @@ function initHexMapCrController() {
           .on("mouseleave", () => {
             tooltip.classList.remove("visible");
           });
+        trackHexHover(svg.node(), hexes);
 
         const boundaryGroup = svg.append("g").attr("class", "region-boundaries");
         boundaryGroup.selectAll("path")
@@ -3679,6 +3668,18 @@ function initHexMapCrController() {
             }).join("");
             return `M${startX},${startY}${lines}`;
           }).join(""));
+        svg.append("g").attr("class", "hex-outlines");
+        svg.append("g").attr("class", "hex-outlines hex-selected-outlines");
+        labels.render({
+          cells: hexCells,
+          hexes: hexes.nodes(),
+          boundaries: boundaryPaths,
+          getOutline: getCellRings,
+          getName: (cell) => resolveCellAreaName(cell)
+            || resolveAreaName(pconLookup.get(resolveCellAreaCode(cell))),
+          getValue: (cell) => getMetricValue(pconLookup.get(resolveCellAreaCode(cell))),
+          project: projection,
+        });
         updateSelectedHexStyles();
         updateSelectedHexViewportShift();
       }
@@ -3701,6 +3702,8 @@ function initHexMapCrController() {
           return;
         }
         viewportFraming?.cancelViewportFrame?.("cr");
+        // Every region opens at its starting view, without labels.
+        zoomPan.reset(svg.node().id);
         activeRegion = normalized;
         urlState.noteCrRegion(normalized);
         const crSvgNode = svg.node();
@@ -4072,6 +4075,7 @@ function initHexMapCrController() {
 
           if (requestWindow === "all") {
             baseLatestRowsAllWindow = baseLatestRows;
+            latestAllWindowPollutant = latestPollutant;
             loadedLatestAllCacheKey = loadedLatestCacheKey === latestAllCacheKey
               ? latestAllCacheKey
               : null;
@@ -4082,6 +4086,7 @@ function initHexMapCrController() {
                 const cachedLatestAll = pollutantCache.get(latestAllCacheKey);
                 if (cachedLatestAll) {
                   baseLatestRowsAllWindow = cachedLatestAll.latestRows || [];
+                  latestAllWindowPollutant = cachedLatestAll.latestPollutant || requestPollutant;
                   loadedLatestAllCacheKey = latestAllCacheKey;
                   latestAllOk = true;
                 } else if (loadedLatestAllCacheKey === latestAllCacheKey) {
@@ -4100,11 +4105,12 @@ function initHexMapCrController() {
                   return !pconCodes.size || (code && pconCodes.has(code));
                 });
                 baseLatestRowsAllWindow = scopedLatestAll;
+                latestAllWindowPollutant = normalizePollutantKey(latestAllPayload?.pollutant) || requestPollutant;
                 loadedLatestAllCacheKey = latestAllCacheKey;
                 pollutantCache.set(latestAllCacheKey, {
                   timestamp: Date.now(),
                   latestRows: scopedLatestAll,
-                  latestPollutant: normalizePollutantKey(latestAllPayload?.pollutant) || requestPollutant,
+                  latestPollutant: latestAllWindowPollutant,
                   nextSince: null,
                   nextSinceId: 0,
                 });
@@ -4119,9 +4125,11 @@ function initHexMapCrController() {
               const cachedLatestAll = pollutantCache.get(latestAllCacheKey);
               if (cachedLatestAll) {
                 baseLatestRowsAllWindow = cachedLatestAll.latestRows || [];
+                latestAllWindowPollutant = cachedLatestAll.latestPollutant || requestPollutant;
                 loadedLatestAllCacheKey = latestAllCacheKey;
               } else {
                 baseLatestRowsAllWindow = baseLatestRows;
+                latestAllWindowPollutant = latestPollutant;
                 loadedLatestAllCacheKey = null;
               }
             }
@@ -4487,7 +4495,10 @@ function initHexMapCrController() {
           const laCode = typeof areaRaw === "string" ? areaRaw.trim().toUpperCase() : null;
           const pconCode = typeof pconRaw === "string" ? pconRaw.trim().toUpperCase() : null;
           const { lat, lon } = resolveCoordinatePair(row);
-          const key = `${stationId}::${networkName || ""}`;
+          // Preserve search deduplication when the displayed Network text changes.
+          const canonicalLabel = formatCanonicalNetworkLabel(row, networkController.getCatalog());
+          const identityLabel = canonicalLabel || (Array.isArray(row?.site_networks) ? "" : resolveNetworkLabel(row));
+          const key = `${stationId}::${identityLabel || ""}`;
           const existing = recordsByKey.get(key);
           if (existing) {
             if (!existing.pcon_code && pconCode) {
@@ -4691,6 +4702,9 @@ function initHexMapCrController() {
 	        ensureSearchDataLoaded: () => ensureCrSearchDataLoaded(),
 	        getLocalAuthoritySearchRecords: () => buildLocalAuthoritySearchRecords(),
 	        getSensorSearchRecords: () => buildSensorSearchRecords(),
+        getSiteNetworkReadingCodes: (key, pollutant) => pollutant === activePollutant
+          ? getActiveNetworkReadings().get(key)
+          : undefined,
         getPollutantLabel: () => getPollutantLabel(activePollutant),
         getColorForLaCode: (laCode) => {
           if (!colorScale) return null;

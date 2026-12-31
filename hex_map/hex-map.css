@@ -38,6 +38,8 @@
         --map-wrap:    #FEFAF4;
         --sun:         #f4b942;
         --no-data:     #efe6d8;
+        --hex-border:  #b5babd;
+        --hex-labelled-selection-width: 1.7px;
         --heat-0: #00a85a;
         --heat-1: #ffd54a;
         --heat-2: #ff9b3a;
@@ -1425,10 +1427,6 @@
         transform: translateY(0);
       }
 
-      .map-canvas-wrap.hex-selected .map-svg-viewport {
-        transform: translateY(var(--selected-hex-shift-y, calc(var(--sensor-panel-height, 240px) * -0.45)));
-      }
-
       @media (min-width: 768px) {
         /* Below this actual panel width the single-row title competes with
            reading, count, and actions. Give the title its own row instead. */
@@ -1621,6 +1619,7 @@
 
       /* ── Floating controls move up when panel is open ──────── */
       .map-legend-region {
+        --selected-legend-gap: 8px;
         transition: bottom 0.28s cubic-bezier(0.4, 0, 0.2, 1);
       }
 
@@ -1638,7 +1637,7 @@
       }
 
       .map-canvas-wrap.hex-selected .map-legend-region {
-        bottom: calc(var(--sensor-panel-height, 240px) + 8px);
+        bottom: calc(var(--sensor-panel-height, 240px) + var(--selected-legend-gap));
       }
 
       .map-canvas-wrap.hex-selected .map-floating-tools {
@@ -2756,27 +2755,56 @@
         height: 100%;
         display: block;
         transition: opacity 0.2s ease, filter 0.2s ease;
+		-webkit-tap-highlight-color: transparent;
       }
 
       .hex {
-        stroke: rgba(20, 34, 37, 0.12);
+        stroke: var(--hex-border);
         stroke-width: 1;
-        transition: fill 0.24s ease, stroke 0.2s ease, opacity 0.24s ease, filter 0.24s ease;
+        transition: fill 0.24s ease, stroke 0.2s ease, fill-opacity 0.24s ease;
       }
 
-      .hex:hover {
-        stroke: rgba(20, 34, 37, 0.4);
+      .hex:hover,
+      .hex-outline.is-hovered {
+        stroke: #878e90;
         stroke-width: 1.5;
       }
 
-      .hex.is-selected {
-        stroke: rgba(20, 34, 37, 0.85);
+      .hex.is-selected,
+      .hex-outline.is-selected {
+        stroke: #313d40;
         stroke-width: 2.4;
-        filter: drop-shadow(0 6px 12px rgba(20, 34, 37, 0.25));
       }
 
+      /* A thinner selection while the map has labels. */
+      .has-labels .hex.is-selected,
+      .has-labels .hex-outline.is-selected {
+        stroke-width: var(--hex-labelled-selection-width);
+      }
+
+      /* Only the fill fades, so that borders stay solid. */
       .hex.is-dimmed {
-        opacity: 0.5;
+        fill-opacity: 0.5;
+      }
+
+      /* Lies under the hexes with values, so shows only where one fades. Unfilled unless a
+         theme sets a colour; without it a faded hex shows the map behind it. */
+      .hex-backing {
+        fill: var(--hex-fade-to, none);
+        pointer-events: none;
+      }
+
+      .hex-outlines {
+        pointer-events: none;
+      }
+
+      .hex-outline {
+        fill: none;
+      }
+
+      /* The copy in .hex-outlines stands in for this stroke, so it is not drawn twice. */
+      .hex.is-outlined {
+        stroke-opacity: 0;
       }
 
       .region-boundaries {
@@ -2785,7 +2813,7 @@
 
       .boundary-path {
         fill: none;
-        stroke: rgba(20, 34, 37, 0.6);
+        stroke: #666c70;
         stroke-width: 1.4;
         stroke-linecap: round;
         stroke-linejoin: round;
@@ -2794,6 +2822,25 @@
 
       .boundary-country {
         stroke-width: 1.8;
+      }
+
+      .hex-labels {
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
+        user-select: none;
+        -webkit-user-select: none;
+        text-rendering: geometricPrecision;
+        transition: opacity 0.3s ease, visibility 0.3s;
+      }
+
+      .hex-labels.is-visible {
+        opacity: 1;
+        visibility: visible;
+      }
+
+      .hex-labels text {
+        transition: fill 0.24s ease;
       }
 
       .legend {
@@ -5500,8 +5547,8 @@
         min-height: 72px;
         display: flex;
         align-items: center;
-        margin: 0 0 0 -18px;
-        padding: 0 0 0 18px;
+        margin: 0 -18px;
+        padding: 0 18px;
         border-top: 1px solid var(--line-soft);
         border-bottom: none;
         margin-bottom: 0;
@@ -5550,6 +5597,7 @@
         border-radius: 0 0 18px 18px;
         background: var(--map-wrap);
         margin-left: -18px;
+        margin-right: -18px;
         margin-bottom: -18px;
         min-width: 0;
         min-height: var(--map-canvas-min-height);
@@ -5602,6 +5650,8 @@
         background: transparent;
         cursor: default;
         touch-action: none;
+        /* Keep the last selection shift until another selection or Reset changes it. */
+        transform: var(--map-viewport-transform, none);
         transition: transform 0.28s cubic-bezier(0.4, 0, 0.2, 1);
       }
 
@@ -6862,6 +6912,12 @@
           touch-action: auto;
         }
 
+        /* The wrapper grows for the sensor panel, not the map projection. */
+        .hex-map-page .map-dashboard-card .map-canvas-wrap.hex-selected:not(.chart-mode) .map-svg-viewport {
+          --map-viewport-panel-reservation: var(--sensor-panel-height, 280px);
+          bottom: calc(var(--map-footer-safe) + var(--map-viewport-panel-reservation));
+        }
+
         .hex-map-page .map-pollutant-unavailable {
           z-index: 54;
           top: 42%;
@@ -7015,7 +7071,8 @@
         }
 
         .hex-map-page .map-canvas-wrap.hex-selected .map-legend-region {
-          bottom: calc(var(--sensor-panel-height, 280px) + 4px);
+          --selected-legend-gap: 4px;
+          bottom: calc(var(--sensor-panel-height, 280px) + var(--selected-legend-gap));
         }
 
         .hex-map-page .map-legend-region {
